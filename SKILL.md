@@ -73,21 +73,57 @@ spec default: RTX 4090, 1 hour, on demand.
 
 ### Launch an instance
 
+An agent key launches through a **launch plan** the user approves. Preparing a plan is
+free and allocates nothing; the user approves it in their dashboard; then you execute
+it. `client.instances.create` (`POST /instance`) refuses agent keys with
+`409 launch_plan_required`, and an agent key cannot approve a plan itself.
+
+The SDK has no typed launch-plan methods yet, so use its authenticated passthrough,
+`client.fetch`, which sends your token like every other call:
+
 ```ts
-const run = await client.instances.create({
-  name: "my-training-run",
-  gpu_model: "RTX 4090",
-  num_gpus: 1,
-  pricing_mode: "spot",
-});
+const json = { "content-type": "application/json" };
+
+// 1. Prepare the plan. Nothing is allocated or billed.
+const plan = await (
+  await client.fetch("/api/v1/launch-plans", {
+    method: "POST",
+    headers: json,
+    body: JSON.stringify({
+      name: "my-training-run",
+      gpu_model: "RTX 4090",
+      num_gpus: 1,
+      pricing_mode: "spot",
+    }),
+  })
+).json();
+// plan.plan_id, plan.estimate.hourly_burn_micros (CAD micros per hour), plan.approval_url
+
+// 2. Show the user the price and send them to approve it:
+//    `https://xcelsior.ca${plan.approval_url}`. Wait until they say they have.
+
+// 3. Execute the approved plan. Repeating this returns the same job, never a second one.
+const run = await (
+  await client.fetch(`/api/v1/launch-plans/${plan.plan_id}/execute`, {
+    method: "POST",
+    headers: json,
+    body: JSON.stringify({ confirm: true }),
+  })
+).json();
+// run.job.job_id
 ```
 
-Only `name` is required. `pricing_mode` is `"spot"` or `"on_demand"` and defaults to
-`"on_demand"`. `JobIn` also accepts `exclusive_gpu`, `service_tier_price_id`,
-`gpu_exclusive_price_id`, `queue_bid_units`, `queue_bid_price_id`,
-`placement_preference`, `volume_ids`, `image`, `command`, `git_repo`, and
-`init_script`. Read the exported `JobIn` type for those fields. Field names are
-snake_case; `max_bid` is not a field.
+Executing before approval answers `409` with code `plan_not_approved`: ask the user
+to approve, and do not retry in a loop. An expired quote answers `plan_expired`; prepare
+a new plan. A plan
+the user does not want is withdrawn with `POST /api/v1/launch-plans/{plan_id}/revoke`.
+
+The plan body is the launch spec. Only `name` is required. `pricing_mode` is
+`"spot"` or `"on_demand"` and defaults to `"on_demand"`. `JobIn` also accepts
+`exclusive_gpu`, `service_tier_price_id`, `gpu_exclusive_price_id`, `queue_bid_units`,
+`queue_bid_price_id`, `placement_preference`, `volume_ids`, `image`, `command`,
+`git_repo`, and `init_script`. Read the exported `JobIn` type for those fields. Field
+names are snake_case; `max_bid` is not a field.
 
 ### Watch, list, and stop instances
 
@@ -113,7 +149,7 @@ The SDK throws typed errors, so distinguish a real failure from a timeout:
 import { XcelsiorApiError, XcelsiorApiTimeoutError } from "@xcelsior-gpu/sdk";
 
 try {
-  await client.instances.create({ name: "my-run" });
+  await client.instances.get({ job_id: "JOB_ID" });
 } catch (err) {
   if (err instanceof XcelsiorApiTimeoutError) {
     // retry — the request may or may not have landed
@@ -129,8 +165,10 @@ Connect rather than retrying.
 ## Guardrails
 
 - **Estimate the launch you mean.** Call `client.billing.estimateCost()` with that
-  `gpu_model`, `duration_hours`, and `spot`, and confirm with the user before
-  launching anything priced above roughly C$5/hr.
+  `gpu_model`, `duration_hours`, and `spot`. The plan's estimate is the price that
+  will be charged; tell the user what it is when you ask them to approve.
+- **Never ask the user for a way around approval.** If a plan is not approved, the
+  launch does not happen. That is the design, not an error to work around.
 - **Prefer spot** unless the user needs guaranteed uptime. Pass `pricing_mode: "spot"`.
   The default is `on_demand`. Spot is cheaper and interruptible.
 - **Stop what you start.** Cancel idle instances; the user is billed per second, in CAD,

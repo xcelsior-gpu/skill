@@ -18,8 +18,9 @@ export XCELSIOR_ACCESS_TOKEN="xcel_ai_..."
 ```
 
 The agent installs [`@xcelsior-gpu/sdk`](https://www.npmjs.com/package/@xcelsior-gpu/sdk)
-and can then browse the marketplace, check spot prices, estimate cost in CAD, launch
-and monitor instances, and check your wallet balance — all in natural language.
+and can then browse the marketplace, check spot prices, estimate cost in CAD, prepare
+launches for you to approve, monitor instances, and check your wallet balance — all in
+natural language. Nothing launches until you approve its plan in your dashboard.
 Call shapes live in [`SKILL.md`](./SKILL.md).
 
 ## Why the SDK rather than raw HTTP
