@@ -1,12 +1,13 @@
 ---
 name: xcelsior-gpu
-description: Rent and manage GPU compute on Xcelsior directly from your agent — browse the marketplace, check spot prices, estimate cost, launch and monitor instances, and check your wallet balance using the official TypeScript SDK.
+description: Rent and manage GPU compute on Xcelsior directly from your agent — browse the marketplace, check published rates, estimate cost, launch and monitor instances, and check your wallet balance using the official TypeScript SDK.
 ---
 
 # Xcelsior GPU Compute
 
 Xcelsior is a GPU cloud where you rent verified GPUs, billed by the second (or run
-serverless inference), and pay in CAD. This skill lets an agent drive the platform
+serverless inference), and pay in CAD. Every GPU model has one published rate, the same
+on every host, and it locks when the run starts. Every rental is on demand. This skill lets an agent drive the platform
 through the official SDK — typed, with real error classes, rather than hand-rolled HTTP.
 
 ## Setup
@@ -46,17 +47,19 @@ const filtered = await client.marketplace.searchGet({
   gpu_model: "RTX 4090",
   min_vram: 24,
 });
-const spotListings = await client.marketplaceV2.search({
+const v2 = await client.marketplaceV2.search({
   gpu_model: "RTX 4090",
-  spot_available: true,
+  min_vram_gb: 24,
 });
-const spot = await client.marketplaceV2.getSpotPrices();
-const tiers = await client.instances.listTiers();
+const rates = await client.billing.referencePricing();
 ```
 
 V1 filtered search is `marketplace.searchGet`. V2 search is `marketplaceV2.search`.
-Spot history for one model is `marketplaceV2.getSpotHistory({ gpu_model })`. The CAD
-reference table is `billing.referencePricing()`.
+The published rate card is `billing.referencePricing()`.
+
+SDK versions up to 0.0.10 still list spot and reservation calls (`getSpotPrices`,
+`getSpotHistory`, `createReservation`) and `instances.listTiers`. The platform no longer
+sells spot or reserved rentals. Do not call them.
 
 ### Estimate cost before launching (always do this first)
 
@@ -64,12 +67,11 @@ reference table is `billing.referencePricing()`.
 const quote = await client.billing.estimateCost({
   gpu_model: "RTX 4090",
   duration_hours: 1,
-  spot: true,
 });
 ```
 
-Pass the GPU, duration, and `spot` flag you intend to launch. An empty call uses the
-spec default: RTX 4090, 1 hour, on demand.
+Pass the GPU and duration you intend to launch. An empty call uses the spec default:
+RTX 4090, 1 hour.
 
 ### Launch an instance
 
@@ -93,7 +95,7 @@ const plan = await (
       name: "my-training-run",
       gpu_model: "RTX 4090",
       num_gpus: 1,
-      pricing_mode: "spot",
+      max_runtime_minutes: 120,
     }),
   })
 ).json();
@@ -118,12 +120,15 @@ to approve, and do not retry in a loop. An expired quote answers `plan_expired`;
 a new plan. A plan
 the user does not want is withdrawn with `POST /api/v1/launch-plans/{plan_id}/revoke`.
 
-The plan body is the launch spec. Only `name` is required. `pricing_mode` is
-`"spot"` or `"on_demand"` and defaults to `"on_demand"`. `JobIn` also accepts
-`exclusive_gpu`, `service_tier_price_id`, `gpu_exclusive_price_id`, `queue_bid_units`,
-`queue_bid_price_id`, `placement_preference`, `volume_ids`, `image`, `command`,
-`git_repo`, and `init_script`. Read the exported `JobIn` type for those fields. Field
-names are snake_case; `max_bid` is not a field.
+The plan body is the launch spec. A plan an agent prepares must carry a spending limit:
+`max_runtime_minutes` or `max_spend_micros`, never both. The instance stops before the
+limit is reached. Leave `pricing_mode` out: the only value the API accepts is
+`"on_demand"`, the default, and anything else is refused with a `422`.
+
+Other fields: `vram_needed_gb`, `whole_machine` (every GPU on one machine), `max_rate_micros`
+(refuse the launch if the rate is higher), `placement_preference`, `volume_ids`, `image`,
+`command`, `git_repo`, and `init_script`. Field names are snake_case. The request schema at
+<https://docs.xcelsior.ca> is current; the `JobIn` type in SDK 0.0.10 is older than it.
 
 ### Watch, list, and stop instances
 
@@ -165,17 +170,17 @@ Connect rather than retrying.
 ## Guardrails
 
 - **Estimate the launch you mean.** Call `client.billing.estimateCost()` with that
-  `gpu_model`, `duration_hours`, and `spot`. The plan's estimate is the price that
+  `gpu_model` and `duration_hours`. The plan's estimate is the price that
   will be charged; tell the user what it is when you ask them to approve.
 - **Never ask the user for a way around approval.** If a plan is not approved, the
   launch does not happen. That is the design, not an error to work around.
-- **Prefer spot** unless the user needs guaranteed uptime. Pass `pricing_mode: "spot"`.
-  The default is `on_demand`. Spot is cheaper and interruptible.
+- **Always set a limit.** Use `max_runtime_minutes` or `max_spend_micros`, sized to the
+  task, so a forgotten instance stops itself.
 - **Stop what you start.** Cancel idle instances; the user is billed per second, in CAD,
   while they run.
 - **Never print or commit the access token.** Treat both env vars as secrets.
-- **Do not invent fields.** If you are unsure of a parameter, read the exported types
-  from the installed SDK instead of guessing at the wire format.
+- **Do not invent fields.** If you are unsure of a parameter, read the request
+  schema at <https://docs.xcelsior.ca> instead of guessing at the wire format.
 
 ## Full reference
 
